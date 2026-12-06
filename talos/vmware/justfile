@@ -1,0 +1,76 @@
+work_dir := "generated"
+set working-directory := work_dir
+
+talos_version := "1.14.7"
+talos_schema := "9ed5fecdacb36b5c5427b87d409f1065cfb2df69b0f71c58b868d9d466d8dab3"
+talos_url := "https://factory.talos.dev/image" / talos_schema / talos_version / "vmware-amd64.ova"
+talos_ova := "talos-" + talos_version + "-vmware-amd64.ova"
+patched_ovf := "disk.patched.ovf"
+options_json := "options.json"
+
+cpus := "4"
+memory := "4096"
+disk := "20G"
+
+export GOVC_INSECURE := "true"
+export GOVC_USERNAME := env('GOVC_USERNAME', 'example')
+export GOVC_DATACENTER := "NASA_Cluster"
+export GOVC_DATASTORE := "vmdisk-nasa"
+export GOVC_FOLDER := "/NASA_Cluster/vm/Personal_Area" / GOVC_USERNAME
+export GOVC_RESOURCE_POOL := "/NASA_Cluster/host/NASA_Cluster/Resources/Personal_Area" / GOVC_USERNAME
+
+default:
+  just --list
+
+download:
+  curl -Lo "{{ talos_ova }}" "{{ talos_url }}"
+  tar -xf "{{ talos_ova }}" disk.ovf disk.vmdk
+
+gen-secrets:
+  talosctl gen secrets
+
+_gen-options network:
+  echo '{"NetworkMapping":[{"Name":"VM Network","Network":"{{ network }}"}]}' > "{{ options_json }}"
+
+_gen-config cluster_name vip:
+  #!/usr/bin/env bash
+  set -exuo pipefail
+  cat << EOF > vip.patch.yaml
+  apiVersion: v1alpha1
+  kind: Layer2VIPConfig
+  name: {{ vip }}
+  link: eth0
+  EOF
+  talosctl gen config "{{ cluster_name }}" "https://{{ vip }}:6443" \
+    --force \
+    --with-secrets secrets.yaml \
+    --install-disk /dev/sda \
+    --config-patch @../patch.yaml \
+    --config-patch-control-plane @../cp.patch.yaml \
+    --config-patch-control-plane @vip.patch.yaml
+  rm -f vip.patch.yaml
+
+_patch-ovf:
+  sed -e '/<vmw:ExtraConfig /d' \
+    -e '/<\/VirtualHardwareSection/i <vmw:Config ovf:required="false" vmw:key="firmware" vmw:value="efi"/>' \
+    disk.ovf \
+    > {{ patched_ovf }}
+
+_create-node cluster_name vm_name network vip: (_gen-options network) (_gen-config cluster_name vip) _patch-ovf
+  #!/usr/bin/env bash
+  set -exuo pipefail
+  govc import.ovf -name "{{ vm_name }}" -options "{{ options_json }}" "{{ patched_ovf }}"
+  rm -f "{{ patched_ovf }}" "{{ options_json }}"
+  govc vm.change -vm "{{ vm_name }}" -c "{{ cpus }}" -m "{{ memory }}"
+  govc vm.disk.change -vm "{{ vm_name }}" -disk.name disk-1000-0 -size "{{ disk }}"
+
+create-controlplane cluster_name vm_name network vip: (_create-node cluster_name vm_name network vip)
+  @govc vm.change -vm "{{ vm_name }}" -e "guestinfo.talos.config=$(cat controlplane.yaml | base64)"
+  govc vm.power -on "{{ vm_name }}"
+
+create-worker cluster_name vm_name network vip: (_create-node cluster_name vm_name network vip)
+  @govc vm.change -vm "{{ vm_name }}" -e "guestinfo.talos.config=$(cat worker.yaml | base64)"
+  govc vm.power -on "{{ vm_name }}"
+
+bootstrap vip:
+  talosctl --talosconfig talosconfig bootstrap -e {{ vip }} -n {{ vip }}

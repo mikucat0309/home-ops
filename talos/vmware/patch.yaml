@@ -1,0 +1,5 @@
+# $schema: https://docs.siderolabs.com/talos/v1.14/schemas/config.schema.json
+apiVersion: v1alpha1
+kind: ResolverConfig
+nameservers:
+  - address: 1.1.1.1

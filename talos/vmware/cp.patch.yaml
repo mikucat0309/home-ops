@@ -1,0 +1,13 @@
+# $schema: https://docs.siderolabs.com/talos/v1.14/schemas/config.schema.json
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+taints:
+  node-role.kubernetes.io/control-plane:
+    $patch: delete
+---
+# $schema: https://docs.siderolabs.com/talos/v1.14/schemas/config.schema.json
+apiVersion: v1alpha1
+kind: EthernetConfig
+name: flannel.1
+features:
+  tx-checksum-ip-generic: false
